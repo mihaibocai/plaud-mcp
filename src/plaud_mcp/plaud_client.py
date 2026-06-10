@@ -29,26 +29,30 @@ PLAUD_DATA_DIR = Path.home() / "Library" / "Application Support" / "Plaud"
 API_BASE = "https://api.plaud.ai"
 
 
+# Only shards verified to exist. Deriving a host for every aws:* region routes
+# default-region accounts (aws:us-west-2 is served by api.plaud.ai itself) to
+# hosts that 404, and puts unvalidated JWT-claim content into the hostname.
+_REGIONAL_HOSTS = {
+    "aws:eu-central-1": "https://api-euc1.plaud.ai",
+}
+
+
 def _api_base_for_token(token: str) -> str:
     """Pick the regional API host from the JWT's region claim.
 
-    Plaud shards accounts by region (e.g. "aws:eu-central-1" lives on
+    Plaud shards accounts by region ("aws:eu-central-1" lives on
     api-euc1.plaud.ai); the global api.plaud.ai accepts the token but
-    returns an empty file list for non-default regions.
+    returns an empty file list for those accounts. Regions not in the
+    allowlist, including the default aws:us-west-2, stay on API_BASE.
     """
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload))
-        region = claims.get("region", "")
-        if region.startswith("aws:"):
-            parts = region.split(":", 1)[1].split("-")
-            if len(parts) >= 3:
-                short = parts[0] + "".join(p[0] for p in parts[1:-1]) + parts[-1]
-                return f"https://api-{short}.plaud.ai"
+        return _REGIONAL_HOSTS.get(claims.get("region", ""), API_BASE)
     except Exception:
-        logger.warning("Could not derive API region from token; using default")
-    return API_BASE
+        logger.warning("Could not read region claim from token; using default API host")
+        return API_BASE
 
 
 class PlaudAPIError(Exception):
