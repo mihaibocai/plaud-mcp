@@ -32,9 +32,17 @@ API_BASE = "https://api.plaud.ai"
 # Only shards verified to exist. Deriving a host for every aws:* region routes
 # default-region accounts (aws:us-west-2 is served by api.plaud.ai itself) to
 # hosts that 404, and puts unvalidated JWT-claim content into the hostname.
+# eu-central-1 is verified with a live account; the ap-* shards are verified by
+# probe: Cloudflare-fronted like euc1 and answer /file/simple/web with the same
+# FastAPI 401 JSON (api-usw2 by contrast resolves to a bare ELB and nginx-404s).
 _REGIONAL_HOSTS = {
     "aws:eu-central-1": "https://api-euc1.plaud.ai",
+    "aws:ap-southeast-1": "https://api-apse1.plaud.ai",
+    "aws:ap-northeast-1": "https://api-apne1.plaud.ai",
 }
+
+# Regions confirmed to be served by the default host; no warning for these.
+_DEFAULT_REGIONS = {"aws:us-west-2"}
 
 
 def _api_base_for_token(token: str) -> str:
@@ -49,7 +57,18 @@ def _api_base_for_token(token: str) -> str:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload))
-        return _REGIONAL_HOSTS.get(claims.get("region", ""), API_BASE)
+        region = claims.get("region", "")
+        host = _REGIONAL_HOSTS.get(region)
+        if host:
+            return host
+        if region and region not in _DEFAULT_REGIONS:
+            logger.warning(
+                "Unrecognized Plaud region claim %r; using %s. If your library "
+                "shows 0 files, this region likely needs a _REGIONAL_HOSTS entry.",
+                region,
+                API_BASE,
+            )
+        return API_BASE
     except Exception:
         logger.warning("Could not read region claim from token; using default API host")
         return API_BASE
