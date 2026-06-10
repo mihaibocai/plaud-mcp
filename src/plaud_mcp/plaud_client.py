@@ -29,6 +29,28 @@ PLAUD_DATA_DIR = Path.home() / "Library" / "Application Support" / "Plaud"
 API_BASE = "https://api.plaud.ai"
 
 
+def _api_base_for_token(token: str) -> str:
+    """Pick the regional API host from the JWT's region claim.
+
+    Plaud shards accounts by region (e.g. "aws:eu-central-1" lives on
+    api-euc1.plaud.ai); the global api.plaud.ai accepts the token but
+    returns an empty file list for non-default regions.
+    """
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        region = claims.get("region", "")
+        if region.startswith("aws:"):
+            parts = region.split(":", 1)[1].split("-")
+            if len(parts) >= 3:
+                short = parts[0] + "".join(p[0] for p in parts[1:-1]) + parts[-1]
+                return f"https://api-{short}.plaud.ai"
+    except Exception:
+        logger.warning("Could not derive API region from token; using default")
+    return API_BASE
+
+
 class PlaudAPIError(Exception):
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
@@ -87,10 +109,12 @@ class PlaudClient:
 
     def __init__(self) -> None:
         self._token: str | None = None
+        self._api_base: str = API_BASE
 
     def _get_token(self) -> str:
         if self._token is None:
             self._token = _load_auth_token()
+            self._api_base = _api_base_for_token(self._token)
         return self._token
 
     def _headers(self) -> dict[str, str]:
@@ -110,7 +134,8 @@ class PlaudClient:
         self, endpoint: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Make an authenticated API call to Plaud."""
-        url = f"{API_BASE}{endpoint}"
+        self._get_token()  # resolves the regional API base as a side effect
+        url = f"{self._api_base}{endpoint}"
         async with httpx.AsyncClient() as client:
             response = await client.get(
                 url, params=params, headers=self._headers(), timeout=15.0
@@ -148,7 +173,7 @@ class PlaudClient:
         self,
         skip: int = 0,
         limit: int = 100,
-        is_trash: int = 2,
+        is_trash: int = 0,
         sort_by: str = "start_time",
         is_desc: bool = True,
     ) -> list[dict[str, Any]]:
@@ -163,10 +188,16 @@ class PlaudClient:
         return response.get("data_file_list", [])
 
     async def get_file_count(self) -> int:
-        response = await self._fetch(
-            "/file/simple/web", params={"skip": 0, "limit": 1}
-        )
-        return response.get("data_file_total", 0)
+        # data_file_total echoes the page size, not the library total
+        # (observed on api-euc1) — count by paginating instead.
+        total = 0
+        skip = 0
+        while True:
+            batch = await self.get_files(skip=skip, limit=100)
+            total += len(batch)
+            if len(batch) < 100:
+                return total
+            skip += 100
 
     async def get_file(self, file_id: str) -> dict[str, Any]:
         return await self.get_file_detail(file_id)
